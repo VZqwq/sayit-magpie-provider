@@ -1,0 +1,242 @@
+// Magpie local gateway provider for SayIt: realtime dictation via WorkBuddy
+// transcription and chat via the free Hunyuan 4.1 model.
+export default function createProvider(host) {
+  const BASE_URL = "http://127.0.0.1:3425/v1";
+  const STT_MODEL = "workbuddy/workbuddy-transcribe";
+  const LLM_MODEL = "workbuddy/deepseek-v4.1-flash";
+  const STREAM_INTERVAL_MS = 600;
+  const MIN_STREAM_BYTES = 6400;
+  const FINAL_PADDING_BYTES = 9600;
+
+  let session = null;
+
+  function asciiBytes(text) {
+    const out = new Uint8Array(text.length);
+    for (let i = 0; i < text.length; i += 1) out[i] = text.charCodeAt(i) & 0xff;
+    return out;
+  }
+
+  function writeU32(bytes, at, value) {
+    bytes[at] = value & 0xff;
+    bytes[at + 1] = (value >>> 8) & 0xff;
+    bytes[at + 2] = (value >>> 16) & 0xff;
+    bytes[at + 3] = (value >>> 24) & 0xff;
+  }
+
+  function buildWav(chunks, totalBytes, paddingBytes) {
+    const pad = paddingBytes || 0;
+    const dataBytes = totalBytes + pad;
+    const wav = new Uint8Array(44 + dataBytes);
+    wav.set(asciiBytes("RIFF"), 0);
+    writeU32(wav, 4, 36 + dataBytes);
+    wav.set(asciiBytes("WAVE"), 8);
+    wav.set(asciiBytes("fmt "), 12);
+    writeU32(wav, 16, 16);
+    wav[20] = 1;
+    wav[22] = 1;
+    writeU32(wav, 24, 16000);
+    writeU32(wav, 28, 32000);
+    wav[32] = 2;
+    wav[34] = 16;
+    wav.set(asciiBytes("data"), 36);
+    writeU32(wav, 40, dataBytes);
+    let offset = 44;
+    for (const chunk of chunks) {
+      wav.set(chunk, offset);
+      offset += chunk.length;
+    }
+    return wav;
+  }
+
+  function buildMultipart(model, wav) {
+    const boundary = "----sayitmagpie" + host.time.now();
+    const head = "--" + boundary + "\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\n" + model +
+      "\r\n--" + boundary + "\r\nContent-Disposition: form-data; name=\"file\"; filename=\"recording.wav\"\r\nContent-Type: audio/wav\r\n\r\n";
+    const tail = "\r\n--" + boundary + "--\r\n";
+    const headBytes = asciiBytes(head);
+    const tailBytes = asciiBytes(tail);
+    const body = new Uint8Array(headBytes.length + wav.length + tailBytes.length);
+    body.set(headBytes, 0);
+    body.set(wav, headBytes.length);
+    body.set(tailBytes, headBytes.length + wav.length);
+    return { boundary, body };
+  }
+
+  function transcribe(chunks, totalBytes, paddingBytes) {
+    const wav = buildWav(chunks, totalBytes, paddingBytes);
+    const { boundary, body } = buildMultipart(STT_MODEL, wav);
+    const response = host.http.request({
+      method: "POST",
+      url: BASE_URL + "/audio/transcriptions",
+      headers: { "Content-Type": "multipart/form-data; boundary=" + boundary },
+      bodyBase64: host.base64.encode(body),
+    });
+    if (response.status < 200 || response.status >= 300) {
+      throw new Error("Magpie 转写失败 HTTP " + response.status);
+    }
+    const parsed = JSON.parse(response.bodyText);
+    return parsed && typeof parsed.text === "string" ? parsed.text : "";
+  }
+
+  function schedulePartial(current) {
+    if (!current || current.cancelled || current.finishing) return;
+    current.timer = setTimeout(() => {
+      current.timer = null;
+      if (current.cancelled || current.finishing) return;
+      try {
+        if (current.totalBytes >= MIN_STREAM_BYTES && current.totalBytes > current.lastSentBytes) {
+          const text = transcribe(current.chunks, current.totalBytes, 0);
+          current.lastSentBytes = current.totalBytes;
+          if (!current.cancelled && !current.finishing && text.length > 0) {
+            current.lastText = text;
+            host.emit({ type: "partial", text });
+          }
+        }
+      } catch (error) {
+        host.log("warn", "Magpie 增量转写失败：" + (error && error.message ? error.message : String(error)));
+      }
+      schedulePartial(current);
+    }, STREAM_INTERVAL_MS);
+  }
+
+  function resetSession() {
+    if (session && session.timer !== null) clearTimeout(session.timer);
+    session = null;
+  }
+
+  function contentText(content) {
+    if (typeof content === "string") return content;
+    if (Array.isArray(content)) {
+      let out = "";
+      for (const part of content) {
+        if (typeof part === "string") out += part;
+        else if (part && typeof part.text === "string") out += part.text;
+        else if (part && typeof part.value === "string") out += part.value;
+      }
+      return out;
+    }
+    return "";
+  }
+
+  function buildMessages(payload) {
+    const messages = [];
+    if (payload && typeof payload.system === "string" && payload.system.length > 0) {
+      messages.push({ role: "system", content: payload.system });
+    }
+    const source = payload && Array.isArray(payload.messages) ? payload.messages : [];
+    for (const message of source) {
+      if (!message) continue;
+      const role = typeof message.role === "string" ? message.role : "user";
+      const content = contentText(message.content);
+      if (content.length > 0 || role === "system") messages.push({ role, content });
+    }
+    if (messages.length === 0 && payload) {
+      const fallback = typeof payload.prompt === "string" ? payload.prompt : (typeof payload.input === "string" ? payload.input : "");
+      if (fallback.length > 0) messages.push({ role: "user", content: fallback });
+    }
+    return messages;
+  }
+
+  function chat(payload) {
+    const messages = buildMessages(payload);
+    const body = { model: LLM_MODEL, messages, stream: false, reasoning_effort: "none" };
+    if (payload && typeof payload.temperature === "number") body.temperature = payload.temperature;
+    if (payload && typeof payload.maxOutputTokens === "number") body.max_tokens = payload.maxOutputTokens;
+    const response = host.http.request({
+      method: "POST",
+      url: BASE_URL + "/chat/completions",
+      headers: { "Content-Type": "application/json" },
+      bodyText: JSON.stringify(body),
+    });
+    if (response.status < 200 || response.status >= 300) {
+      throw new Error("Magpie 对话失败 HTTP " + response.status);
+    }
+    const parsed = JSON.parse(response.bodyText);
+    const choice = parsed && Array.isArray(parsed.choices) ? parsed.choices[0] : null;
+    const message = choice && choice.message ? choice.message : {};
+    const usage = parsed && parsed.usage ? parsed.usage : null;
+    return {
+      output: typeof message.content === "string" ? message.content : "",
+      reasoningOutput: typeof message.reasoning_content === "string" ? message.reasoning_content : "",
+      usage: usage ? {
+        inputTokens: typeof usage.prompt_tokens === "number" ? usage.prompt_tokens : null,
+        outputTokens: typeof usage.completion_tokens === "number" ? usage.completion_tokens : null,
+        reasoningTokens: usage.completion_tokens_details && typeof usage.completion_tokens_details.reasoning_tokens === "number" ? usage.completion_tokens_details.reasoning_tokens : null,
+        totalTokens: typeof usage.total_tokens === "number" ? usage.total_tokens : null,
+      } : null,
+      finishReason: choice && typeof choice.finish_reason === "string" ? choice.finish_reason : "stop",
+    };
+  }
+
+  return {
+    initialize() {},
+
+    realtimeStart() {
+      resetSession();
+      const current = {
+        chunks: [], totalBytes: 0, lastSentBytes: 0, lastText: "",
+        timer: null, finishing: false, cancelled: false,
+      };
+      session = current;
+      host.emit({ type: "ready" });
+      schedulePartial(current);
+    },
+
+    realtimeAudio(pcm16) {
+      if (!session || session.finishing || session.cancelled) return;
+      if (!pcm16 || pcm16.length === 0) return;
+      const copy = new Uint8Array(pcm16.length);
+      copy.set(pcm16);
+      session.chunks.push(copy);
+      session.totalBytes += copy.length;
+    },
+
+    realtimeFinish() {
+      const current = session;
+      if (!current) {
+        host.emit({ type: "finished" });
+        return;
+      }
+      current.finishing = true;
+      if (current.timer !== null) {
+        clearTimeout(current.timer);
+        current.timer = null;
+      }
+      if (current.totalBytes === 0) {
+        host.emit({ type: "final", text: current.lastText || "" });
+        host.emit({ type: "finished" });
+        return;
+      }
+      try {
+        const text = transcribe(current.chunks, current.totalBytes, FINAL_PADDING_BYTES);
+        host.emit({ type: "final", text: text || current.lastText || "" });
+        host.emit({ type: "finished" });
+      } catch (error) {
+        if (current.lastText.length > 0) {
+          host.emit({ type: "final", text: current.lastText });
+          host.emit({ type: "finished" });
+        } else {
+          host.emit({ type: "error", code: "upstream_error", message: error && error.message ? error.message : String(error) });
+        }
+      }
+    },
+
+    realtimeStop() {
+      if (session) {
+        session.cancelled = true;
+        if (session.timer !== null) clearTimeout(session.timer);
+      }
+      session = null;
+    },
+
+    invoke(request) {
+      if (request.operation === "discoverModels") {
+        return [{ modelId: "magpie-ds-v4.1-flash", displayName: "Magpie · DeepSeek V4.1 Flash", contextWindow: 128000, maxOutputTokens: 8192 }];
+      }
+      if (request.operation === "chat") return chat(request.payload || {});
+      throw new Error("未实现操作：" + request.operation);
+    },
+
+    onHostEvent() {},
+  };
+}

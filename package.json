@@ -1,0 +1,46 @@
+{
+  "name": "sayit-magpie-provider",
+  "version": "1.0.0",
+  "type": "module",
+  "description": "说吧! 听写工具的本机 Magpie 供应商插件：WorkBuddy 实时语音转写与 DeepSeek V4.1 Flash 润色",
+  "license": "SEE LICENSE IN LICENSE",
+  "author": "VZqwq",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/VZqwq/sayit-magpie-provider.git"
+  },
+  "homepage": "https://github.com/VZqwq/sayit-magpie-provider#readme",
+  "bugs": {
+    "url": "https://github.com/VZqwq/sayit-magpie-provider/issues"
+  },
+  "keywords": [
+    "say-it",
+    "sayit",
+    "magpie",
+    "provider-plugin",
+    "asr",
+    "llm",
+    "dictation",
+    "voice-input",
+    "deepseek",
+    "workbuddy"
+  ],
+  "icon": "./icon.svg",
+  "files": [
+    "manifest.json",
+    "sayit-package.json",
+    "connector",
+    "test.mjs",
+    "icon.svg",
+    "README.md",
+    "README_zhcn.md",
+    "README_zhtw.md",
+    "LICENSE"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "test": "node --test test.mjs"
+  }
+}

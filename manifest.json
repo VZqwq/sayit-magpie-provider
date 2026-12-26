@@ -1,0 +1,98 @@
+{
+  "apiVersion": 5,
+  "id": "magpie-local",
+  "name": "Magpie 本机网关",
+  "version": "1.0.0",
+  "description": "接入本机 Magpie 网关的 WorkBuddy 语音转写与 DeepSeek V4.1 Flash 大模型。",
+  "provider": {
+    "id": "magpie-local",
+    "displayName": "Magpie 本机网关",
+    "authKind": "none",
+    "capabilities": [
+      "asr",
+      "llm"
+    ],
+    "config": {},
+    "configFields": [],
+    "actions": []
+  },
+  "source": {
+    "namespace": "magpie-local"
+  },
+  "capabilities": [
+    {
+      "moduleId": "magpie-local.speech-recognition.transcribe",
+      "kind": "speech-recognition",
+      "providerIds": [
+        "magpie-local"
+      ],
+      "modelId": "magpie-transcribe",
+      "operations": [
+        "speech-recognition"
+      ],
+      "features": [
+        "streaming",
+        "partial-results"
+      ],
+      "tags": [],
+      "executionModes": [
+        "realtime"
+      ]
+    },
+    {
+      "moduleId": "magpie-local.llm.ds-v4.1-flash",
+      "kind": "llm",
+      "providerIds": [
+        "magpie-local"
+      ],
+      "modelId": "magpie-ds-v4.1-flash",
+      "operations": [
+        "chat",
+        "discover-models"
+      ],
+      "features": [
+        "reasoning",
+        "usage"
+      ],
+      "tags": [],
+      "executionModes": [
+        "request-response"
+      ],
+      "acceptedInputKinds": [
+        "text"
+      ],
+      "modelDiscovery": false,
+      "contextWindow": 128000,
+      "maxOutputTokens": 8192
+    }
+  ],
+  "models": [
+    {
+      "id": "magpie-transcribe",
+      "label": "Magpie · WorkBuddy 语音转写",
+      "providerId": "magpie-local",
+      "capabilityId": "magpie-local.speech-recognition.transcribe",
+      "isDefaultRealtime": false,
+      "isDefaultFile": false
+    },
+    {
+      "id": "magpie-ds-v4.1-flash",
+      "label": "Magpie · DeepSeek V4.1 Flash",
+      "providerId": "magpie-local",
+      "capabilityId": "magpie-local.llm.ds-v4.1-flash",
+      "isDefaultRealtime": false,
+      "isDefaultFile": false
+    }
+  ],
+  "runtime": {
+    "kind": "javascript",
+    "entrypoint": "connector/index.js",
+    "hostApiVersion": 1,
+    "permissions": [
+      "localNetwork"
+    ],
+    "network": {
+      "allowedHosts": []
+    }
+  }
+}
