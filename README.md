@@ -8,7 +8,9 @@ A local provider plugin for [SayIt](https://github.com/henjicc/say-it) (说吧!)
 
 - **Realtime speech recognition** (`magpie-transcribe`): receives 16 kHz mono PCM16 audio from SayIt, accumulates it into WAV, sends the accumulated audio to Magpie `/v1/audio/transcriptions` (model `workbuddy/workbuddy-transcribe`) every 600 ms for incremental results, emits `partial` events while speaking, and sends a final request with 0.3 s of trailing silence when dictation stops.
 - **Chat completion** (`magpie-ds-v4.1-flash`): forwards SayIt LLM requests to Magpie `/v1/chat/completions` with model `workbuddy/deepseek-v4.1-flash` and `reasoning_effort: none`, returning the output text, reasoning text, usage, and finish reason.
+- **Quota fallback**: if `workbuddy/deepseek-v4.1-flash` reports no quota, balance, rate limit, or server error, the plugin retries once with `workbuddy-ai/deepseek-v4.1-flash-sg`.
 - **No API key required** (`authKind: none`): the plugin only uses the `localNetwork` permission to reach `http://127.0.0.1:3425`; all audio and text stay on the local machine.
+- **Clear login errors**: when Magpie reports HTTP 401 or an expired WorkBuddy session, the plugin reports that the WorkBuddy account is signed out or expired and tells the user to sign in again from Magpie Providers → WorkBuddy.
 - **Zero runtime dependencies**: a single `connector/index.js` module using only the SayIt Plugin API v5 host bridge (`host.http`, `host.base64`, `host.emit`, `setTimeout`).
 
 ## Requirements
@@ -34,6 +36,7 @@ The plugin has no user configuration fields. Endpoints and model names are fixed
 | Magpie base URL | `http://127.0.0.1:3425/v1` |
 | Speech recognition model | `workbuddy/workbuddy-transcribe` |
 | Chat model | `workbuddy/deepseek-v4.1-flash` |
+| Chat fallback model | `workbuddy-ai/deepseek-v4.1-flash-sg` |
 | Chat reasoning effort | `none` |
 | Streaming interval | 600 ms |
 | Final trailing silence | 0.3 s |

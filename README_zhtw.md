@@ -8,7 +8,9 @@
 
 - **即時語音辨識**（`magpie-transcribe`）：接收說吧傳入的 16 kHz 單聲道 PCM16 音訊，累積成 WAV，每 600 ms 把累計音訊送給 Magpie `/v1/audio/transcriptions`（模型 `workbuddy/workbuddy-transcribe`）做增量辨識，說話時持續發出 `partial` 事件，停止聽寫時補 0.3 秒尾部靜音再發最終請求。
 - **對話補全**（`magpie-ds-v4.1-flash`）：把說吧的大型語言模型請求轉發給 Magpie `/v1/chat/completions`，模型用 `workbuddy/deepseek-v4.1-flash`，請求帶 `reasoning_effort: none` 關閉思考，回傳正文、推理文字、用量與結束原因。
+- **沒額度自動回退**：主模型 `workbuddy/deepseek-v4.1-flash` 回報沒額度、餘額不足、限流或伺服器錯誤時，自動改用 `workbuddy-ai/deepseek-v4.1-flash-sg` 重試一次。
 - **不需要 API Key**（`authKind: none`）：外掛只申請 `localNetwork` 權限存取 `http://127.0.0.1:3425`，音訊和文字只留在本機。
+- **登入過期有明確提示**：Magpie 回傳 HTTP 401 或 WorkBuddy 工作階段失效時，外掛會提示「Magpie 的 WorkBuddy 帳號未登入或登入已過期，請開啟 Magpie → Providers → WorkBuddy 重新登入後再試」，而不是只回一個 HTTP 狀態碼。
 - **零執行期依賴**：只有 `connector/index.js` 一個模組，只用說吧 Plugin API v5 宿主橋（`host.http`、`host.base64`、`host.emit`、`setTimeout`）。
 
 ## 前置條件
@@ -34,6 +36,7 @@
 | Magpie 介面位址 | `http://127.0.0.1:3425/v1` |
 | 語音辨識模型 | `workbuddy/workbuddy-transcribe` |
 | 對話模型 | `workbuddy/deepseek-v4.1-flash` |
+| 對話回退模型 | `workbuddy-ai/deepseek-v4.1-flash-sg` |
 | 對話思考檔位 | `none` |
 | 增量辨識間隔 | 600 ms |
 | 最終尾部靜音 | 0.3 秒 |

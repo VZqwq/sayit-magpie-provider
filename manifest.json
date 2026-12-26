@@ -2,7 +2,7 @@
   "apiVersion": 5,
   "id": "magpie-local",
   "name": "Magpie 本机网关",
-  "version": "1.0.0",
+  "version": "1.0.2",
   "description": "接入本机 Magpie 网关的 WorkBuddy 语音转写与 DeepSeek V4.1 Flash 大模型。",
   "provider": {
     "id": "magpie-local",

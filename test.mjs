@@ -25,7 +25,9 @@ function makeHost(responses) {
         calls.push(options)
         const url = options.url
         for (const [prefix, response] of Object.entries(responses)) {
-          if (url.endsWith(prefix)) return response
+          if (url.endsWith(prefix)) {
+            return typeof response === 'function' ? response(options) : response
+          }
         }
         return { status: 500, headers: {}, bodyText: '{"error":"unexpected request"}', bodyBase64: '' }
       },
@@ -100,4 +102,60 @@ test('realtime transcription streams partials and emits final', async () => {
   assert.equal(body.subarray(riffIndex, riffIndex + 4).toString(), 'RIFF')
   assert.equal(body.subarray(riffIndex + 8, riffIndex + 12).toString(), 'WAVE')
   provider.realtimeStop()
+})
+
+test('401 responses explain that WorkBuddy login expired', async () => {
+  const authBody = JSON.stringify({
+    error: {
+      message: 'WorkBuddy: WorkBuddy refused this account\'s sign-in (401); refresh token revoked',
+    },
+  })
+  const { host, events } = makeHost({
+    '/chat/completions': { status: 401, headers: {}, bodyText: authBody, bodyBase64: '' },
+    '/audio/transcriptions': { status: 401, headers: {}, bodyText: authBody, bodyBase64: '' },
+  })
+  const provider = createProvider(host)
+  await assert.rejects(
+    async () => await provider.invoke({ operation: 'chat', payload: { messages: [{ role: 'user', content: 'hi' }] } }),
+    /WorkBuddy 账号未登录或登录已过期/,
+  )
+  provider.realtimeStart({ providerId: 'magpie-local', model: 'magpie-transcribe', sampleRate: 16000 })
+  provider.realtimeAudio(new Uint8Array(6400))
+  await provider.realtimeFinish()
+  const errorEvent = events.find(event => event.type === 'error')
+  assert.ok(errorEvent)
+  assert.match(errorEvent.message, /WorkBuddy 账号未登录或登录已过期/)
+  provider.realtimeStop()
+})
+
+test('chat falls back to DeepSeek V4.1 Flash SG when the main model has no quota', async () => {
+  const quotaBody = JSON.stringify({
+    error: { code: 'insufficient_quota', message: 'out of allowance, switch to other models' },
+  })
+  const { host, calls } = makeHost({
+    '/chat/completions': options => {
+      const sent = JSON.parse(options.bodyText)
+      if (sent.model === 'workbuddy/deepseek-v4.1-flash') {
+        return { status: 429, headers: {}, bodyText: quotaBody, bodyBase64: '' }
+      }
+      return {
+        status: 200,
+        headers: {},
+        bodyText: JSON.stringify({
+          choices: [{ message: { content: '回退成功', reasoning_content: '' }, finish_reason: 'stop' }],
+        }),
+        bodyBase64: '',
+      }
+    },
+  })
+  const provider = createProvider(host)
+  const result = await provider.invoke({
+    operation: 'chat',
+    payload: { messages: [{ role: 'user', content: '你好' }] },
+  })
+  assert.equal(result.output, '回退成功')
+  assert.equal(calls.length, 2)
+  assert.equal(JSON.parse(calls[0].bodyText).model, 'workbuddy/deepseek-v4.1-flash')
+  assert.equal(JSON.parse(calls[1].bodyText).model, 'workbuddy-ai/deepseek-v4.1-flash-sg')
+  assert.equal(JSON.parse(calls[1].bodyText).reasoning_effort, 'none')
 })

@@ -1,9 +1,10 @@
 // Magpie local gateway provider for SayIt: realtime dictation via WorkBuddy
-// transcription and chat via the free Hunyuan 4.1 model.
+// transcription and chat via DeepSeek V4.1 Flash with reasoning disabled.
 export default function createProvider(host) {
   const BASE_URL = "http://127.0.0.1:3425/v1";
   const STT_MODEL = "workbuddy/workbuddy-transcribe";
   const LLM_MODEL = "workbuddy/deepseek-v4.1-flash";
+  const LLM_FALLBACK_MODEL = "workbuddy-ai/deepseek-v4.1-flash-sg";
   const STREAM_INTERVAL_MS = 600;
   const MIN_STREAM_BYTES = 6400;
   const FINAL_PADDING_BYTES = 9600;
@@ -62,6 +63,39 @@ export default function createProvider(host) {
     return { boundary, body };
   }
 
+  function magpieError(prefix, response) {
+    let detail = "";
+    try {
+      const parsed = JSON.parse(response.bodyText);
+      if (parsed && parsed.error) {
+        detail = typeof parsed.error === "string" ? parsed.error : (parsed.error.message || "");
+      } else if (parsed && typeof parsed.message === "string") {
+        detail = parsed.message;
+      }
+    } catch (_error) {
+      detail = response.bodyText || "";
+    }
+    const text = String(detail);
+    const lowered = text.toLowerCase();
+    if (
+      response.status === 401
+      || lowered.includes("unauthorized")
+      || lowered.includes("refused this account")
+      || lowered.includes("sign-in")
+      || lowered.includes("revoked")
+      || lowered.includes("refresh token")
+    ) {
+      return new Error("Magpie 的 WorkBuddy 账号未登录或登录已过期，请打开 Magpie → Providers → WorkBuddy 重新登录后再试");
+    }
+    if (response.status === 429) {
+      return new Error("Magpie 请求过于频繁（HTTP 429），请稍后再试");
+    }
+    if (response.status >= 500) {
+      return new Error("Magpie 服务暂时不可用（HTTP " + response.status + "），请检查 Magpie 是否在运行");
+    }
+    return new Error(prefix + "（HTTP " + response.status + "）" + (text ? "：" + text.slice(0, 120) : ""));
+  }
+
   function transcribe(chunks, totalBytes, paddingBytes) {
     const wav = buildWav(chunks, totalBytes, paddingBytes);
     const { boundary, body } = buildMultipart(STT_MODEL, wav);
@@ -72,7 +106,7 @@ export default function createProvider(host) {
       bodyBase64: host.base64.encode(body),
     });
     if (response.status < 200 || response.status >= 300) {
-      throw new Error("Magpie 转写失败 HTTP " + response.status);
+      throw magpieError("Magpie 转写失败", response);
     }
     const parsed = JSON.parse(response.bodyText);
     return parsed && typeof parsed.text === "string" ? parsed.text : "";
@@ -93,7 +127,17 @@ export default function createProvider(host) {
           }
         }
       } catch (error) {
-        host.log("warn", "Magpie 增量转写失败：" + (error && error.message ? error.message : String(error)));
+        const message = error && error.message ? error.message : String(error);
+        host.log("warn", "Magpie 增量转写失败：" + message);
+        if (message.includes("未登录或登录已过期")) {
+          current.cancelled = true;
+          if (current.timer !== null) {
+            clearTimeout(current.timer);
+            current.timer = null;
+          }
+          host.emit({ type: "error", code: "auth_required", message });
+          return;
+        }
       }
       schedulePartial(current);
     }, STREAM_INTERVAL_MS);
@@ -137,19 +181,35 @@ export default function createProvider(host) {
     return messages;
   }
 
-  function chat(payload) {
+  function requestChat(model, payload) {
     const messages = buildMessages(payload);
-    const body = { model: LLM_MODEL, messages, stream: false, reasoning_effort: "none" };
+    const body = { model, messages, stream: false, reasoning_effort: "none" };
     if (payload && typeof payload.temperature === "number") body.temperature = payload.temperature;
     if (payload && typeof payload.maxOutputTokens === "number") body.max_tokens = payload.maxOutputTokens;
-    const response = host.http.request({
+    return host.http.request({
       method: "POST",
       url: BASE_URL + "/chat/completions",
       headers: { "Content-Type": "application/json" },
       bodyText: JSON.stringify(body),
     });
+  }
+
+  function shouldFallbackChat(response) {
+    if ([401, 402, 403, 429].includes(response.status) || response.status >= 500) return true;
+    const text = String(response.bodyText || "").toLowerCase();
+    return text.includes("insufficient_quota")
+      || text.includes("quota")
+      || text.includes("allowance")
+      || text.includes("insufficient")
+      || text.includes("credit")
+      || text.includes("余额")
+      || text.includes("积分")
+      || text.includes("额度");
+  }
+
+  function parseChatResponse(response) {
     if (response.status < 200 || response.status >= 300) {
-      throw new Error("Magpie 对话失败 HTTP " + response.status);
+      throw magpieError("Magpie 对话失败", response);
     }
     const parsed = JSON.parse(response.bodyText);
     const choice = parsed && Array.isArray(parsed.choices) ? parsed.choices[0] : null;
@@ -166,6 +226,18 @@ export default function createProvider(host) {
       } : null,
       finishReason: choice && typeof choice.finish_reason === "string" ? choice.finish_reason : "stop",
     };
+  }
+
+  function chat(payload) {
+    const primary = requestChat(LLM_MODEL, payload);
+    if (primary.status >= 200 && primary.status < 300) return parseChatResponse(primary);
+    if (shouldFallbackChat(primary)) {
+      host.log("warn", "主模型 " + LLM_MODEL + " 不可用，回退到 " + LLM_FALLBACK_MODEL);
+      const fallback = requestChat(LLM_FALLBACK_MODEL, payload);
+      if (fallback.status >= 200 && fallback.status < 300) return parseChatResponse(fallback);
+      throw magpieError("Magpie 对话失败（主模型与 SG 回退均失败）", fallback);
+    }
+    throw magpieError("Magpie 对话失败", primary);
   }
 
   return {
