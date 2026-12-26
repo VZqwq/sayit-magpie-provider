@@ -130,12 +130,13 @@ export default function createProvider(host) {
         const message = error && error.message ? error.message : String(error);
         host.log("warn", "Magpie 增量转写失败：" + message);
         if (message.includes("未登录或登录已过期")) {
-          current.cancelled = true;
+          // Keep the session alive and keep the last good transcript so the
+          // final step can still return it (and SayIt can polish it).
+          current.authFailed = true;
           if (current.timer !== null) {
             clearTimeout(current.timer);
             current.timer = null;
           }
-          host.emit({ type: "error", code: "auth_required", message });
           return;
         }
       }
@@ -247,7 +248,7 @@ export default function createProvider(host) {
       resetSession();
       const current = {
         chunks: [], totalBytes: 0, lastSentBytes: 0, lastText: "",
-        timer: null, finishing: false, cancelled: false,
+        timer: null, finishing: false, cancelled: false, authFailed: false,
       };
       session = current;
       host.emit({ type: "ready" });

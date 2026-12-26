@@ -159,3 +159,30 @@ test('chat falls back to DeepSeek V4.1 Flash SG when the main model has no quota
   assert.equal(JSON.parse(calls[1].bodyText).model, 'workbuddy-ai/deepseek-v4.1-flash-sg')
   assert.equal(JSON.parse(calls[1].bodyText).reasoning_effort, 'none')
 })
+
+test('mid-session login expiry keeps the last partial transcript for polishing', async () => {
+  let expired = false
+  const authBody = JSON.stringify({
+    error: { message: 'WorkBuddy refused this account\'s sign-in (401); refresh token revoked' },
+  })
+  const { host, events } = makeHost({
+    '/audio/transcriptions': () => {
+      if (expired) return { status: 401, headers: {}, bodyText: authBody, bodyBase64: '' }
+      return { status: 200, headers: {}, bodyText: JSON.stringify({ text: '前半段内容' }), bodyBase64: '' }
+    },
+  })
+  const provider = createProvider(host)
+  provider.realtimeStart({ providerId: 'magpie-local', model: 'magpie-transcribe', sampleRate: 16000 })
+  provider.realtimeAudio(new Uint8Array(6400))
+  await new Promise(resolve => setTimeout(resolve, 750))
+  assert.ok(events.some(event => event.type === 'partial' && event.text === '前半段内容'))
+  expired = true
+  provider.realtimeAudio(new Uint8Array(6400))
+  await new Promise(resolve => setTimeout(resolve, 750))
+  assert.equal(events.some(event => event.type === 'error'), false)
+  await provider.realtimeFinish()
+  assert.equal(events.some(event => event.type === 'error'), false)
+  assert.ok(events.some(event => event.type === 'final' && event.text === '前半段内容'))
+  assert.equal(events.at(-1).type, 'finished')
+  provider.realtimeStop()
+})

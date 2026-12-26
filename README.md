@@ -11,6 +11,7 @@ A local provider plugin for [SayIt](https://github.com/henjicc/say-it) (说吧!)
 - **Quota fallback**: if `workbuddy/deepseek-v4.1-flash` reports no quota, balance, rate limit, or server error, the plugin retries once with `workbuddy-ai/deepseek-v4.1-flash-sg`.
 - **No API key required** (`authKind: none`): the plugin only uses the `localNetwork` permission to reach `http://127.0.0.1:3425`; all audio and text stay on the local machine.
 - **Clear login errors**: when Magpie reports HTTP 401 or an expired WorkBuddy session, the plugin reports that the WorkBuddy account is signed out or expired and tells the user to sign in again from Magpie Providers → WorkBuddy.
+- **Mid-session expiry keeps recognized text**: if login expires while recording, partial transcription stops retrying, the last successful partial is kept, and stopping emits that text as the final transcript so SayIt can still polish it (words spoken after expiry are lost because the SG fallback is chat-only).
 - **Zero runtime dependencies**: a single `connector/index.js` module using only the SayIt Plugin API v5 host bridge (`host.http`, `host.base64`, `host.emit`, `setTimeout`).
 
 ## Requirements

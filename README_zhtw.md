@@ -11,6 +11,7 @@
 - **沒額度自動回退**：主模型 `workbuddy/deepseek-v4.1-flash` 回報沒額度、餘額不足、限流或伺服器錯誤時，自動改用 `workbuddy-ai/deepseek-v4.1-flash-sg` 重試一次。
 - **不需要 API Key**（`authKind: none`）：外掛只申請 `localNetwork` 權限存取 `http://127.0.0.1:3425`，音訊和文字只留在本機。
 - **登入過期有明確提示**：Magpie 回傳 HTTP 401 或 WorkBuddy 工作階段失效時，外掛會提示「Magpie 的 WorkBuddy 帳號未登入或登入已過期，請開啟 Magpie → Providers → WorkBuddy 重新登入後再試」，而不是只回一個 HTTP 狀態碼。
+- **中途掉線保留已辨識文字**：錄音途中登入過期時停止增量重試並保留最後一次成功的 partial，停止時把這段文字作為最終結果交給說吧，仍可走 SG 回退潤色（掉線之後說的話會遺失，因為 SG 只是對話模型）。
 - **零執行期依賴**：只有 `connector/index.js` 一個模組，只用說吧 Plugin API v5 宿主橋（`host.http`、`host.base64`、`host.emit`、`setTimeout`）。
 
 ## 前置條件
