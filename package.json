@@ -1,6 +1,6 @@
 {
   "name": "sayit-magpie-provider",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "type": "module",
   "description": "说吧! 听写工具的本机 Magpie 供应商插件：WorkBuddy 实时语音转写与 DeepSeek V4.1 Flash 润色",
   "license": "SEE LICENSE IN LICENSE",

@@ -186,3 +186,34 @@ test('mid-session login expiry keeps the last partial transcript for polishing',
   assert.equal(events.at(-1).type, 'finished')
   provider.realtimeStop()
 })
+
+test('long dictation flushes bounded segments and keeps accumulating text', async () => {
+  const bodies = []
+  const { host, events } = makeHost({
+    '/audio/transcriptions': options => {
+      const body = Buffer.from(options.bodyBase64, 'base64')
+      bodies.push(body.length)
+      return { status: 200, headers: {}, bodyText: JSON.stringify({ text: '片段' }), bodyBase64: '' }
+    },
+  })
+  const provider = createProvider(host)
+  provider.realtimeStart({ providerId: 'magpie-local', model: 'magpie-transcribe', sampleRate: 16000 })
+  const loudChunk = new Uint8Array(1280)
+  for (let i = 0; i < 640; i += 1) {
+    const sample = Math.round(Math.sin((2 * Math.PI * 440 * i) / 16000) * 8000)
+    loudChunk[i * 2] = sample & 0xff
+    loudChunk[i * 2 + 1] = (sample >> 8) & 0xff
+  }
+  for (let round = 0; round < 3; round += 1) {
+    for (let i = 0; i < 205; i += 1) provider.realtimeAudio(loudChunk)
+    await new Promise(resolve => setTimeout(resolve, 750))
+  }
+  await provider.realtimeFinish()
+  const finalEvent = events.find(event => event.type === 'final')
+  assert.ok(finalEvent)
+  assert.ok(finalEvent.text.length >= '片段片段片段'.length)
+  assert.ok(bodies.length >= 3)
+  assert.ok(Math.max(...bodies) < 300000, `max body was ${Math.max(...bodies)}`)
+  assert.equal(events.some(event => event.type === 'error'), false)
+  provider.realtimeStop()
+})

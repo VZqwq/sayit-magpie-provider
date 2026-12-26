@@ -7,6 +7,9 @@ export default function createProvider(host) {
   const LLM_FALLBACK_MODEL = "workbuddy-ai/deepseek-v4.1-flash-sg";
   const STREAM_INTERVAL_MS = 600;
   const MIN_STREAM_BYTES = 6400;
+  const MIN_FLUSH_BYTES = 16000;
+  const SILENCE_RUN_BYTES = 9600;
+  const MAX_SEGMENT_BYTES = 256000;
   const FINAL_PADDING_BYTES = 9600;
 
   let session = null;
@@ -117,13 +120,28 @@ export default function createProvider(host) {
     current.timer = setTimeout(() => {
       current.timer = null;
       if (current.cancelled || current.finishing) return;
+      if (current.authFailed) return;
       try {
-        if (current.totalBytes >= MIN_STREAM_BYTES && current.totalBytes > current.lastSentBytes) {
+        if (current.needFlush && current.totalBytes > 0) {
           const text = transcribe(current.chunks, current.totalBytes, 0);
-          current.lastSentBytes = current.totalBytes;
-          if (!current.cancelled && !current.finishing && text.length > 0) {
-            current.lastText = text;
-            host.emit({ type: "partial", text });
+          if (text.length > 0) current.committedText = joinText(current.committedText, text);
+          current.chunks = [];
+          current.totalBytes = 0;
+          current.segmentPeak = 0;
+          current.silenceRun = 0;
+          current.needFlush = false;
+          current.lastText = current.committedText;
+          if (!current.cancelled && !current.finishing && current.lastText.length > 0) {
+            host.emit({ type: "partial", text: current.lastText });
+          }
+        } else if (current.totalBytes >= MIN_STREAM_BYTES) {
+          const text = transcribe(current.chunks, current.totalBytes, 0);
+          const combined = joinText(current.committedText, text);
+          if (combined.length > 0) {
+            current.lastText = combined;
+            if (!current.cancelled && !current.finishing) {
+              host.emit({ type: "partial", text: combined });
+            }
           }
         }
       } catch (error) {
@@ -147,6 +165,27 @@ export default function createProvider(host) {
   function resetSession() {
     if (session && session.timer !== null) clearTimeout(session.timer);
     session = null;
+  }
+
+  function joinText(left, right) {
+    if (!left) return right;
+    if (!right) return left;
+    const last = left.slice(-1);
+    const first = right.slice(0, 1);
+    const isWord = ch => /[A-Za-z0-9]/.test(ch);
+    return isWord(last) && isWord(first) ? left + " " + right : left + right;
+  }
+
+  function rmsOf(bytes) {
+    const count = Math.floor(bytes.length / 2);
+    if (count === 0) return 0;
+    let sum = 0;
+    for (let i = 0; i < count; i += 1) {
+      const value = ((bytes[i * 2] | (bytes[i * 2 + 1] << 8)) << 16) >> 16;
+      const normalized = value / 32768;
+      sum += normalized * normalized;
+    }
+    return Math.sqrt(sum / count);
   }
 
   function contentText(content) {
@@ -247,7 +286,8 @@ export default function createProvider(host) {
     realtimeStart() {
       resetSession();
       const current = {
-        chunks: [], totalBytes: 0, lastSentBytes: 0, lastText: "",
+        chunks: [], totalBytes: 0, committedText: "", lastText: "",
+        segmentPeak: 0, silenceRun: 0, needFlush: false,
         timer: null, finishing: false, cancelled: false, authFailed: false,
       };
       session = current;
@@ -262,6 +302,17 @@ export default function createProvider(host) {
       copy.set(pcm16);
       session.chunks.push(copy);
       session.totalBytes += copy.length;
+      const rms = rmsOf(copy);
+      if (rms > session.segmentPeak) session.segmentPeak = rms;
+      const threshold = Math.min(0.03, Math.max(0.006, session.segmentPeak * 0.12));
+      if (rms < threshold) session.silenceRun += copy.length;
+      else session.silenceRun = 0;
+      if (
+        session.totalBytes >= MAX_SEGMENT_BYTES
+        || (session.silenceRun >= SILENCE_RUN_BYTES && session.totalBytes >= MIN_FLUSH_BYTES)
+      ) {
+        session.needFlush = true;
+      }
     },
 
     realtimeFinish() {
@@ -282,7 +333,8 @@ export default function createProvider(host) {
       }
       try {
         const text = transcribe(current.chunks, current.totalBytes, FINAL_PADDING_BYTES);
-        host.emit({ type: "final", text: text || current.lastText || "" });
+        const finalText = joinText(current.committedText, text);
+        host.emit({ type: "final", text: finalText || current.lastText || "" });
         host.emit({ type: "finished" });
       } catch (error) {
         if (current.lastText.length > 0) {
